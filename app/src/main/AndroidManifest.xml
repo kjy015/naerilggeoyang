@@ -28,6 +28,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.내릴꺼양">
 
+        <meta-data
+            android:name="com.naver.maps.map.NCP_KEY_ID"
+            android:value="68buf7o114" />
+
         <service
             android:name=".MyLocationService"
             android:foregroundServiceType="location"

@@ -14,25 +14,33 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.naver.maps.map.MapView
+import com.naver.maps.map.NaverMapSdk
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var etDestination: EditText
     private lateinit var btnStartService: Button
     private lateinit var tvStatus: TextView
+    private lateinit var mapView: MapView // 지도 뷰 선언
 
-    // 기기 내에 상태를 안전하게 저장하기 위한 SharedPreferences 선언
     private val prefs: SharedPreferences by lazy {
         getSharedPreferences("AppPrefs", Context.MODE_PRIVATE)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         setContentView(R.layout.activity_main)
 
+        // 2. 뷰 초기화 (중복 코드 제거 완료)
         etDestination = findViewById(R.id.etDestination)
         btnStartService = findViewById(R.id.btnStartService)
         tvStatus = findViewById(R.id.tvStatus)
+        mapView = findViewById(R.id.mapView)
+
+        // 3. 네이버 지도 뷰 생명주기 연동 (필수)
+        mapView.onCreate(savedInstanceState)
 
         // 위치 권한 요청
         checkPermissions()
@@ -47,13 +55,11 @@ class MainActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
 
-                // 서비스 시작 상태와 목적지 저장
                 prefs.edit()
                     .putBoolean("isServiceRunning", true)
                     .putString("destination", destination)
                     .apply()
 
-                // 서비스 시작
                 val intent = Intent(this, MyLocationService::class.java).apply {
                     putExtra("DESTINATION", destination)
                 }
@@ -66,13 +72,11 @@ class MainActivity : AppCompatActivity() {
                 updateUI(true, destination)
                 Toast.makeText(this, "하차 알림 추적을 시작합니다.", Toast.LENGTH_SHORT).show()
             } else {
-                // 서비스 종료 상태 저장
                 prefs.edit()
                     .putBoolean("isServiceRunning", false)
                     .remove("destination")
                     .apply()
 
-                // 서비스 종료
                 val intent = Intent(this, MyLocationService::class.java)
                 stopService(intent)
 
@@ -101,10 +105,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // 지도 뷰 생명주기 메서드 동기화 (네이버 지도 공식 가이드 필수 항목)
+    override fun onStart() {
+        super.onStart()
+        mapView.onStart()
+    }
+
     override fun onResume() {
         super.onResume()
-        // 앱 화면으로 다시 돌아올 때마다 저장된 상태를 읽어와 UI 복원
+        mapView.onResume()
         checkServiceAndUpdateUI()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        mapView.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        mapView.onStop()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        mapView.onSaveInstanceState(outState)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        mapView.onLowMemory()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        mapView.onDestroy()
     }
 
     private fun checkServiceAndUpdateUI() {
@@ -118,11 +153,11 @@ class MainActivity : AppCompatActivity() {
             btnStartService.text = "하차 알림 종료하기"
             tvStatus.text = "'$destination' (으)로 이동 중... 알림 추적 중"
             etDestination.setText(destination)
-            etDestination.isEnabled = false // 추적 중에는 입력창 잠금
+            etDestination.isEnabled = false
         } else {
             btnStartService.text = "하차 알림 시작하기"
             tvStatus.text = "알림이 중지되어 있습니다."
-            etDestination.isEnabled = true // 중지 시 입력창 해제
+            etDestination.isEnabled = true
             if (etDestination.text.toString().isNotEmpty() && prefs.getString("destination", null) == null) {
                 etDestination.setText("")
             }

@@ -1,47 +1,61 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="20dp"
-    android:gravity="center">
+    android:layout_height="match_parent">
 
-    <!-- 타이틀 -->
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="내릴꺼양 🐑"
-        android:textSize="28sp"
-        android:textStyle="bold"
-        android:layout_marginBottom="30dp" />
+    <!-- 네이버 지도 뷰 (화면 전체 배경) -->
+    <com.naver.maps.map.MapView
+        android:id="@+id/mapView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
 
-    <!-- 목적지 입력창 -->
-    <EditText
-        android:id="@+id/etDestination"
+    <!-- 상단 조작 패널 (목적지 입력 및 버튼) -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="목적지 이름을 입력하세요 (예: 강남역)"
-        android:inputType="text"
-        android:padding="12dp"
-        android:layout_marginBottom="16dp" />
+        android:orientation="vertical"
+        android:padding="20dp"
+        android:background="#AAFFFFFF">
 
-    <!-- 위치 알림 시작/종료 버튼 -->
-    <Button
-        android:id="@+id/btnStartService"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="하차 알림 시작하기"
-        android:textSize="16sp"
-        android:padding="14dp" />
+        <!-- 타이틀 -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="내릴꺼양 🐑"
+            android:textSize="24sp"
+            android:textStyle="bold"
+            android:layout_marginBottom="16dp" />
 
-    <!-- 상태 표시 문구 -->
-    <TextView
-        android:id="@+id/tvStatus"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="알림이 중지되어 있습니다."
-        android:textSize="14sp"
-        android:textColor="#777777"
-        android:layout_marginTop="20dp" />
+        <!-- 목적지 입력창 -->
+        <EditText
+            android:id="@+id/etDestination"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="목적지 이름을 입력하세요 (예: 강남역)"
+            android:inputType="text"
+            android:padding="12dp"
+            android:background="?android:attr/editTextBackground"
+            android:layout_marginBottom="12dp" />
 
-</LinearLayout>
+        <!-- 위치 알림 시작/종료 버튼 -->
+        <Button
+            android:id="@+id/btnStartService"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="하차 알림 시작하기"
+            android:textSize="16sp"
+            android:padding="12dp" />
+
+        <!-- 상태 표시 문구 -->
+        <TextView
+            android:id="@+id/tvStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="알림이 중지되어 있습니다."
+            android:textSize="14sp"
+            android:textColor="#555555"
+            android:layout_marginTop="10dp" />
+
+    </LinearLayout>
+
+</RelativeLayout>
