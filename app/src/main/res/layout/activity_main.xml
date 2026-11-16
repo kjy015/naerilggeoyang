@@ -4,12 +4,12 @@
     android:layout_height="match_parent">
 
     <!-- 네이버 지도 뷰 (화면 전체 배경) -->
-    <com.naver.maps.map.MapView
+    <FrameLayout
         android:id="@+id/mapView"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- 상단 조작 패널 (목적지 입력 및 버튼) -->
+    <!-- 상단 조작 패널 (목적지 입력, 음원 설정 및 버튼) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -36,6 +36,42 @@
             android:padding="12dp"
             android:background="?android:attr/editTextBackground"
             android:layout_marginBottom="12dp" />
+
+        <!-- 현재 선택된 알람음 표시 -->
+        <TextView
+            android:id="@+id/tvSelectedSound"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="알람음: 시스템 기본 알람음"
+            android:textSize="13sp"
+            android:textColor="#333333"
+            android:layout_marginBottom="8dp" />
+
+        <!-- 기본 알람음 / 내 파일 선택 버튼 영역 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="12dp">
+
+            <Button
+                android:id="@+id/btnDefaultSound"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="기본 알람음"
+                android:textSize="14sp"
+                android:layout_marginEnd="6dp" />
+
+            <Button
+                android:id="@+id/btnPickFile"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="내 파일 선택"
+                android:textSize="14sp"
+                android:layout_marginStart="6dp" />
+        </LinearLayout>
 
         <!-- 위치 알림 시작/종료 버튼 -->
         <Button

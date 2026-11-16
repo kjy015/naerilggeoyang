@@ -5,85 +5,289 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.location.Geocoder
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.naver.maps.map.MapView
-import com.naver.maps.map.NaverMapSdk
+import androidx.lifecycle.lifecycleScope
+import com.naver.maps.geometry.LatLng
+import com.naver.maps.map.CameraUpdate
+import com.naver.maps.map.LocationTrackingMode
+import com.naver.maps.map.MapFragment
+import com.naver.maps.map.NaverMap
+import com.naver.maps.map.OnMapReadyCallback
+import com.naver.maps.map.overlay.CircleOverlay
+import com.naver.maps.map.overlay.Marker
+import com.naver.maps.map.util.FusedLocationSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     private lateinit var etDestination: EditText
     private lateinit var btnStartService: Button
+    private lateinit var btnDefaultSound: Button
+    private lateinit var btnPickFile: Button
     private lateinit var tvStatus: TextView
-    private lateinit var mapView: MapView // 지도 뷰 선언
+    private lateinit var tvSelectedSound: TextView
+
+    private lateinit var naverMap: NaverMap
+    private lateinit var locationSource: FusedLocationSource
+
+    private var destinationMarker: Marker? = null
+    private var destinationCircle: CircleOverlay? = null
+
+    private val LOCATION_PERMISSION_REQUEST_CODE = 1000
+    private val ALERT_RADIUS_METERS = 500.0
 
     private val prefs: SharedPreferences by lazy {
         getSharedPreferences("AppPrefs", Context.MODE_PRIVATE)
     }
 
+    private val pickAudioLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                val fileName = queryDisplayName(uri) ?: "선택한 음원"
+                prefs.edit()
+                    .putString("alarmSoundType", "CUSTOM")
+                    .putString("customAlarmUri", uri.toString())
+                    .putString("customAlarmName", fileName)
+                    .apply()
+
+                updateSoundLabel()
+                Toast.makeText(this, "알람음 설정: $fileName", Toast.LENGTH_SHORT).show()
+            } catch (e: SecurityException) {
+                e.printStackTrace()
+                Toast.makeText(this, "파일 접근 권한을 가져오지 못했습니다.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         setContentView(R.layout.activity_main)
 
-        // 2. 뷰 초기화 (중복 코드 제거 완료)
         etDestination = findViewById(R.id.etDestination)
         btnStartService = findViewById(R.id.btnStartService)
+        btnDefaultSound = findViewById(R.id.btnDefaultSound)
+        btnPickFile = findViewById(R.id.btnPickFile)
         tvStatus = findViewById(R.id.tvStatus)
-        mapView = findViewById(R.id.mapView)
+        tvSelectedSound = findViewById(R.id.tvSelectedSound)
 
-        // 3. 네이버 지도 뷰 생명주기 연동 (필수)
-        mapView.onCreate(savedInstanceState)
+        locationSource = FusedLocationSource(this, LOCATION_PERMISSION_REQUEST_CODE)
 
-        // 위치 권한 요청
+        val fm = supportFragmentManager
+        val mapFragment = fm.findFragmentById(R.id.mapView) as? MapFragment
+            ?: MapFragment.newInstance().also {
+                fm.beginTransaction().add(R.id.mapView, it).commit()
+            }
+        mapFragment.getMapAsync(this)
+
         checkPermissions()
+        updateSoundLabel()
+
+        btnDefaultSound.setOnClickListener {
+            prefs.edit()
+                .putString("alarmSoundType", "DEFAULT")
+                .remove("customAlarmUri")
+                .remove("customAlarmName")
+                .apply()
+            updateSoundLabel()
+            Toast.makeText(this, "시스템 기본 알람음으로 설정했습니다.", Toast.LENGTH_SHORT).show()
+        }
+
+        btnPickFile.setOnClickListener {
+            pickAudioLauncher.launch(arrayOf("audio/*"))
+        }
 
         btnStartService.setOnClickListener {
             val destination = etDestination.text.toString().trim()
-            val isRunning = prefs.getBoolean("isServiceRunning", false)
+            val buttonText = btnStartService.text.toString()
 
-            if (!isRunning) {
+            Log.d("MAIN_DEBUG", "버튼 클릭됨! 현재 버튼 텍스트: $buttonText, destination: $destination")
+
+            if (buttonText.contains("시작")) {
                 if (destination.isEmpty()) {
                     Toast.makeText(this, "목적지를 입력해주세요!", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-
-                prefs.edit()
-                    .putBoolean("isServiceRunning", true)
-                    .putString("destination", destination)
-                    .apply()
-
-                val intent = Intent(this, MyLocationService::class.java).apply {
-                    putExtra("DESTINATION", destination)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
-                }
-
-                updateUI(true, destination)
-                Toast.makeText(this, "하차 알림 추적을 시작합니다.", Toast.LENGTH_SHORT).show()
+                searchAndStartTracking(destination)
             } else {
-                prefs.edit()
-                    .putBoolean("isServiceRunning", false)
-                    .remove("destination")
-                    .apply()
-
-                val intent = Intent(this, MyLocationService::class.java)
-                stopService(intent)
-
-                updateUI(false, "")
-                Toast.makeText(this, "하차 알림 추적을 종료합니다.", Toast.LENGTH_SHORT).show()
+                stopTracking()
             }
         }
+    }
+
+    private fun updateSoundLabel() {
+        val soundType = prefs.getString("alarmSoundType", "DEFAULT")
+        val customName = prefs.getString("customAlarmName", "선택한 음원")
+        tvSelectedSound.text = if (soundType == "CUSTOM") {
+            "알람음: 내 파일 ($customName)"
+        } else {
+            "알람음: 시스템 기본 알람음"
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIndex >= 0 && cursor.moveToFirst()) {
+                cursor.getString(nameIndex)
+            } else null
+        }
+    }
+
+    private fun searchAndStartTracking(destinationName: String) {
+        btnStartService.isEnabled = false
+        tvStatus.text = "'$destinationName' 위치 검색 중..."
+
+        lifecycleScope.launch {
+            val latLng = withContext(Dispatchers.IO) {
+                try {
+                    val geocoder = Geocoder(this@MainActivity, Locale.KOREA)
+                    @Suppress("DEPRECATION")
+                    val addresses = geocoder.getFromLocationName(destinationName, 1)
+                    if (!addresses.isNullOrEmpty()) {
+                        LatLng(addresses[0].latitude, addresses[0].longitude)
+                    } else {
+                        null
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    null
+                }
+            }
+
+            btnStartService.isEnabled = true
+
+            if (latLng == null) {
+                tvStatus.text = "알림이 중지되어 있습니다."
+                Toast.makeText(this@MainActivity, "목적지를 찾을 수 없습니다. 역 이름이나 주소를 정확히 입력해주세요.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            drawDestinationOverlay(latLng, destinationName)
+
+            prefs.edit()
+                .putBoolean("isServiceRunning", true)
+                .putString("destination", destinationName)
+                .putFloat("destLat", latLng.latitude.toFloat())
+                .putFloat("destLng", latLng.longitude.toFloat())
+                .apply()
+
+            val intent = Intent(this@MainActivity, MyLocationService::class.java).apply {
+                putExtra("DESTINATION", destinationName)
+                putExtra("DEST_LAT", latLng.latitude)
+                putExtra("DEST_LNG", latLng.longitude)
+                putExtra("RADIUS", ALERT_RADIUS_METERS)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+
+            updateUI(true, destinationName)
+            Toast.makeText(this@MainActivity, "하차 알림 추적을 시작합니다. (반경 ${ALERT_RADIUS_METERS.toInt()}m)", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun drawDestinationOverlay(latLng: LatLng, title: String) {
+        if (!::naverMap.isInitialized) return
+
+        destinationMarker?.map = null
+        destinationCircle?.map = null
+
+        destinationMarker = Marker().apply {
+            position = latLng
+            captionText = title
+            map = naverMap
+        }
+
+        destinationCircle = CircleOverlay().apply {
+            center = latLng
+            radius = ALERT_RADIUS_METERS
+            color = Color.parseColor("#33FF0000")
+            outlineColor = Color.parseColor("#CCFF0000")
+            outlineWidth = 4
+            map = naverMap
+        }
+
+        naverMap.locationTrackingMode = LocationTrackingMode.NoFollow
+        naverMap.moveCamera(CameraUpdate.scrollTo(latLng))
+    }
+
+    private fun stopTracking() {
+        Log.d("MAIN_DEBUG", "stopTracking() 실행됨!")
+
+        prefs.edit()
+            .putBoolean("isServiceRunning", false)
+            .remove("destination")
+            .remove("destLat")
+            .remove("destLng")
+            .apply()
+
+        val intent = Intent(this, MyLocationService::class.java)
+        val stopped = stopService(intent)
+        Log.d("MAIN_DEBUG", "stopService 결과: $stopped")
+
+        destinationMarker?.map = null
+        destinationCircle?.map = null
+        if (::naverMap.isInitialized) {
+            naverMap.locationTrackingMode = LocationTrackingMode.Follow
+        }
+
+        updateUI(false, "")
+        Toast.makeText(this, "하차 알림 추적을 종료합니다.", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onMapReady(map: NaverMap) {
+        naverMap = map
+        naverMap.locationSource = locationSource
+        naverMap.locationTrackingMode = LocationTrackingMode.Follow
+
+        val locationOverlay = naverMap.locationOverlay
+        locationOverlay.isVisible = true
+        locationOverlay.circleColor = Color.RED
+
+        val isRunning = prefs.getBoolean("isServiceRunning", false)
+        if (isRunning) {
+            val destName = prefs.getString("destination", "") ?: ""
+            val lat = prefs.getFloat("destLat", 0f).toDouble()
+            val lng = prefs.getFloat("destLng", 0f).toDouble()
+            if (lat != 0.0 && lng != 0.0) {
+                drawDestinationOverlay(LatLng(lat, lng), destName)
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        if (locationSource.onRequestPermissionsResult(requestCode, permissions, grantResults)) {
+            if (!locationSource.isActivated) {
+                naverMap.locationTrackingMode = LocationTrackingMode.None
+            }
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     private fun checkPermissions() {
@@ -105,41 +309,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // 지도 뷰 생명주기 메서드 동기화 (네이버 지도 공식 가이드 필수 항목)
-    override fun onStart() {
-        super.onStart()
-        mapView.onStart()
-    }
-
     override fun onResume() {
         super.onResume()
-        mapView.onResume()
         checkServiceAndUpdateUI()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        mapView.onPause()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        mapView.onStop()
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        mapView.onSaveInstanceState(outState)
-    }
-
-    override fun onLowMemory() {
-        super.onLowMemory()
-        mapView.onLowMemory()
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        mapView.onDestroy()
+        updateSoundLabel()
     }
 
     private fun checkServiceAndUpdateUI() {
@@ -149,6 +322,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateUI(isRunning: Boolean, destination: String) {
+        Log.d("MAIN_DEBUG", "updateUI 호출됨 - isRunning: $isRunning")
         if (isRunning) {
             btnStartService.text = "하차 알림 종료하기"
             tvStatus.text = "'$destination' (으)로 이동 중... 알림 추적 중"
