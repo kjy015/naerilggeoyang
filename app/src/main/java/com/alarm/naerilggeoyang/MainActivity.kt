@@ -6,6 +6,11 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.PointF
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Geocoder
 import android.net.Uri
 import android.os.Build
@@ -29,6 +34,7 @@ import com.naver.maps.map.NaverMap
 import com.naver.maps.map.OnMapReadyCallback
 import com.naver.maps.map.overlay.CircleOverlay
 import com.naver.maps.map.overlay.Marker
+import com.naver.maps.map.overlay.OverlayImage
 import com.naver.maps.map.util.FusedLocationSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,6 +53,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private lateinit var naverMap: NaverMap
     private lateinit var locationSource: FusedLocationSource
 
+    private var userMarker: Marker? = null
     private var destinationMarker: Marker? = null
     private var destinationCircle: CircleOverlay? = null
 
@@ -82,9 +89,42 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
     }
 
+    private lateinit var sensorManager: SensorManager
+    private var rotationSensor: Sensor? = null
+    private var currentAzimuthDeg: Float = 0f
+    private var hasSensorReading: Boolean = false
+
+    private val sensorListener = object : SensorEventListener {
+        private val rotationMatrix = FloatArray(9)
+        private val orientationAngles = FloatArray(3)
+
+        override fun onSensorChanged(event: SensorEvent) {
+            if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+                SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+                SensorManager.getOrientation(rotationMatrix, orientationAngles)
+
+                val azimuthRad = orientationAngles[0]
+                val azimuthDeg = ((Math.toDegrees(azimuthRad.toDouble()).toFloat() + 360f) % 360f)
+                currentAzimuthDeg = azimuthDeg
+                hasSensorReading = true
+
+                // 화살표 원본이 오른쪽(90도 방향)을 향하므로 방향 기준 보정
+                val arrowAngle = (azimuthDeg + 90f) % 360f
+                if (arrowAngle.isFinite()) {
+                    userMarker?.angle = arrowAngle
+                }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
         etDestination = findViewById(R.id.etDestination)
         btnStartService = findViewById(R.id.btnStartService)
@@ -260,14 +300,53 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         Toast.makeText(this, "하차 알림 추적을 종료합니다.", Toast.LENGTH_SHORT).show()
     }
 
+    private fun dpToPx(dp: Float): Int {
+        return (dp * resources.displayMetrics.density).toInt()
+    }
+
+    private fun updateUserMarker(latLng: LatLng, bearing: Float = 0f) {
+        if (!::naverMap.isInitialized) return
+        if (!latLng.latitude.isFinite() || !latLng.longitude.isFinite()) return
+
+        val sizePx = dpToPx(22f)
+
+        if (userMarker == null) {
+            userMarker = Marker().apply {
+                icon = OverlayImage.fromResource(R.drawable.ic_user_arrow)
+                width = sizePx
+                height = sizePx
+                anchor = PointF(0.5f, 0.5f)
+                isFlat = true
+            }
+        }
+
+        userMarker?.apply {
+            position = latLng
+            val targetAngle = if (hasSensorReading) {
+                (currentAzimuthDeg + 90f) % 360f
+            } else {
+                bearing
+            }
+            if (targetAngle.isFinite()) {
+                angle = targetAngle
+            }
+            map = naverMap
+        }
+    }
+
     override fun onMapReady(map: NaverMap) {
         naverMap = map
         naverMap.locationSource = locationSource
         naverMap.locationTrackingMode = LocationTrackingMode.Follow
 
-        val locationOverlay = naverMap.locationOverlay
-        locationOverlay.isVisible = true
-        locationOverlay.circleColor = Color.RED
+        naverMap.locationOverlay.isVisible = false
+
+        naverMap.addOnLocationChangeListener { location ->
+            if (location.latitude.isFinite() && location.longitude.isFinite()) {
+                val currentLatLng = LatLng(location.latitude, location.longitude)
+                updateUserMarker(currentLatLng, location.bearing)
+            }
+        }
 
         val isRunning = prefs.getBoolean("isServiceRunning", false)
         if (isRunning) {
@@ -311,8 +390,20 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     override fun onResume() {
         super.onResume()
+        rotationSensor?.let {
+            sensorManager.registerListener(
+                sensorListener,
+                it,
+                SensorManager.SENSOR_DELAY_UI
+            )
+        }
         checkServiceAndUpdateUI()
         updateSoundLabel()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        sensorManager.unregisterListener(sensorListener)
     }
 
     private fun checkServiceAndUpdateUI() {
@@ -336,5 +427,11 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 etDestination.setText("")
             }
         }
+    }
+
+    override fun onDestroy() {
+        userMarker?.map = null
+        userMarker = null
+        super.onDestroy()
     }
 }
