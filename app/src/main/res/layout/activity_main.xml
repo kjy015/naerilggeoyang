@@ -4,12 +4,13 @@
     android:layout_height="match_parent">
 
     <!-- 네이버 지도 뷰 (화면 전체 배경) -->
+
+    <!-- 상단 조작 패널 (목적지 입력, 음원 설정 및 버튼) -->
     <FrameLayout
         android:id="@+id/mapView"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- 상단 조작 패널 (목적지 입력, 음원 설정 및 버튼) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -52,7 +53,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:layout_marginBottom="12dp">
+            android:layout_marginBottom="12dp"
+            >
 
             <Button
                 android:id="@+id/btnDefaultSound"
@@ -61,7 +63,10 @@
                 android:layout_weight="1"
                 android:text="기본 알람음"
                 android:textSize="14sp"
-                android:layout_marginEnd="6dp" />
+                android:layout_marginEnd="6dp"
+                android:textColor="#FFFFFF"
+                android:backgroundTint="#BBDEFB"
+                />
 
             <Button
                 android:id="@+id/btnPickFile"
@@ -70,8 +75,19 @@
                 android:layout_weight="1"
                 android:text="내 파일 선택"
                 android:textSize="14sp"
-                android:layout_marginStart="6dp" />
+                android:layout_marginStart="6dp"
+                android:textColor="#FFFFFF"
+                android:backgroundTint="#BBDEFB" />
         </LinearLayout>
+
+        <!-- 즐겨찾기 버튼 -->
+        <Button
+            android:id="@+id/btnFavorites"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="즐겨찾기"
+            android:backgroundTint="#DCEDC8"
+            />
 
         <!-- 위치 알림 시작/종료 버튼 -->
         <Button
@@ -80,7 +96,8 @@
             android:layout_height="wrap_content"
             android:text="하차 알림 시작하기"
             android:textSize="16sp"
-            android:padding="12dp" />
+            android:padding="12dp"
+            android:backgroundTint="#FFCDD2" />
 
         <!-- 상태 표시 문구 -->
         <TextView
