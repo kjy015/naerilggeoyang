@@ -1,3 +1,12 @@
+import java.util.Properties
+
+val localProperties = Properties().apply {
+    val localPropertiesFile = rootProject.file("local.properties")
+    if (localPropertiesFile.exists()) {
+        localPropertiesFile.inputStream().use { load(it) }
+    }
+}
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -15,6 +24,16 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        val searchClientId = localProperties.getProperty("NAVER_SEARCH_CLIENT_ID") ?: ""
+        val searchClientSecret = localProperties.getProperty("NAVER_SEARCH_CLIENT_SECRET") ?: ""
+
+        buildConfigField("String", "NAVER_SEARCH_CLIENT_ID", "\"$searchClientId\"")
+        buildConfigField("String", "NAVER_SEARCH_CLIENT_SECRET", "\"$searchClientSecret\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {

@@ -16,9 +16,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.text.Editable
+import android.text.Html
+import android.text.TextWatcher
 import android.util.Log
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ListPopupWindow
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,10 +43,17 @@ import com.naver.maps.map.overlay.Marker
 import com.naver.maps.map.overlay.OverlayImage
 import com.naver.maps.map.util.FusedLocationSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.abs
 
@@ -69,7 +81,24 @@ data class FavoritePlace(
     }
 }
 
+data class PlaceCandidate(
+    val title: String,
+    val address: String,
+    val latLng: LatLng
+) {
+    fun displayLabel(): String {
+        return if (address.isNotBlank()) "$title ($address)" else title
+    }
+}
+
 class MainActivity : AppCompatActivity(), OnMapReadyCallback {
+
+    companion object {
+        // NAVER API HUB (naerilggeoyang 앱)에서 발급받은 Client ID / Client Secret 입력
+        private val NAVER_SEARCH_CLIENT_ID = BuildConfig.NAVER_SEARCH_CLIENT_ID
+        private val NAVER_SEARCH_CLIENT_SECRET = BuildConfig.NAVER_SEARCH_CLIENT_SECRET
+        private const val NAVER_LOCAL_SEARCH_URL = "https://naverapihub.apigw.ntruss.com/search/v1/local"
+    }
 
     private lateinit var etDestination: EditText
     private lateinit var btnStartService: Button
@@ -84,6 +113,11 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private var userMarker: Marker? = null
     private var destinationMarker: Marker? = null
     private var destinationCircle: CircleOverlay? = null
+
+    private var suggestionPopup: ListPopupWindow? = null
+    private var autocompleteJob: Job? = null
+    private var isProgrammaticTextChange: Boolean = false
+    private var selectedCandidate: PlaceCandidate? = null
 
     private val LOCATION_PERMISSION_REQUEST_CODE = 1000
     private val ALERT_RADIUS_METERS = 500.0
@@ -173,10 +207,12 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
         checkPermissions()
         updateSoundLabel()
+        setupDestinationAutocomplete()
 
         // 입력창을 길게 누르면 저장된 즐겨찾기 목록을 열 수 있음
         etDestination.setOnLongClickListener {
             if (etDestination.isEnabled) {
+                suggestionPopup?.dismiss()
                 showFavoritePlacesDialog()
             }
             true
@@ -186,6 +222,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         val favListResId = resources.getIdentifier("btnFavorites", "id", packageName)
         if (favListResId != 0) {
             findViewById<Button>(favListResId)?.setOnClickListener {
+                suggestionPopup?.dismiss()
                 showFavoritePlacesDialog()
             }
         }
@@ -197,7 +234,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 if (inputName.isEmpty()) {
                     Toast.makeText(this, "즐겨찾기에 추가할 목적지를 먼저 입력해주세요!", Toast.LENGTH_SHORT).show()
                 } else {
-                    geocodeAndSaveFavorite(inputName)
+                    saveFavoriteByName(inputName)
                 }
             }
         }
@@ -227,12 +264,168 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                     Toast.makeText(this, "목적지를 입력해주세요!", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
+                suggestionPopup?.dismiss()
                 searchAndStartTracking(destination)
             } else {
                 stopTracking()
             }
         }
     }
+
+    private fun setupDestinationAutocomplete() {
+        suggestionPopup = ListPopupWindow(this).apply {
+            anchorView = etDestination
+            isModal = false
+        }
+
+        etDestination.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (isProgrammaticTextChange) return
+
+                val query = s?.toString()?.trim().orEmpty()
+                // 사용자가 직접 글자를 수정하면 기존 선택 좌표 무효화
+                if (selectedCandidate != null && selectedCandidate?.title != query) {
+                    selectedCandidate = null
+                }
+
+                autocompleteJob?.cancel()
+                if (query.length < 2 || !etDestination.isEnabled) {
+                    suggestionPopup?.dismiss()
+                    return
+                }
+
+                autocompleteJob = lifecycleScope.launch {
+                    delay(300L)
+                    val candidates = searchLocalPlaces(query, display = 5)
+                    if (!etDestination.isEnabled || etDestination.text.toString().trim() != query) {
+                        return@launch
+                    }
+                    showCandidatePopup(candidates)
+                }
+            }
+
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+    }
+
+    private fun showCandidatePopup(candidates: List<PlaceCandidate>) {
+        val popup = suggestionPopup ?: return
+        if (candidates.isEmpty() || isFinishing || isDestroyed) {
+            popup.dismiss()
+            return
+        }
+
+        val labels = candidates.map { it.displayLabel() }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, labels)
+
+        popup.setAdapter(adapter)
+        popup.setOnItemClickListener { _, _, position, _ ->
+            if (position in candidates.indices) {
+                val chosen = candidates[position]
+                selectedCandidate = chosen
+                setDestinationTextSilently(chosen.title)
+                popup.dismiss()
+
+                // 선택 즉시 즐겨찾기 반영 및 목적지 오버레이 미리보기
+                addFavoritePlace(FavoritePlace(chosen.title, chosen.latLng.latitude, chosen.latLng.longitude))
+                drawDestinationOverlay(chosen.latLng, chosen.title)
+            }
+        }
+
+        if (!popup.isShowing) {
+            popup.show()
+        }
+    }
+
+    private fun setDestinationTextSilently(text: String) {
+        isProgrammaticTextChange = true
+        etDestination.setText(text)
+        etDestination.setSelection(text.length)
+        isProgrammaticTextChange = false
+    }
+
+    private fun stripHtml(raw: String): String {
+        val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString()
+        } else {
+            @Suppress("DEPRECATION")
+            Html.fromHtml(raw).toString()
+        }
+        return decoded.replace("\\/", "/").trim()
+    }
+
+    private suspend fun searchLocalPlaces(query: String, display: Int = 5): List<PlaceCandidate> =
+        withContext(Dispatchers.IO) {
+            if (query.isBlank()) return@withContext emptyList()
+            if (NAVER_SEARCH_CLIENT_ID.startsWith("여기에_") || NAVER_SEARCH_CLIENT_SECRET.startsWith("여기에_")) {
+                Log.w("NAVER_SEARCH", "NAVER API HUB Client ID / Secret이 설정되지 않았습니다.")
+                return@withContext emptyList()
+            }
+
+            var conn: HttpURLConnection? = null
+            try {
+                val encodedQuery = URLEncoder.encode(query, "UTF-8")
+                val endpoint = "$NAVER_LOCAL_SEARCH_URL?query=$encodedQuery&display=$display"
+                val url = URL(endpoint)
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    setRequestProperty("X-NCP-APIGW-API-KEY-ID", NAVER_SEARCH_CLIENT_ID.trim())
+                    setRequestProperty("X-NCP-APIGW-API-KEY", NAVER_SEARCH_CLIENT_SECRET.trim())
+                    setRequestProperty("Accept", "application/json")
+                }
+
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.let { input ->
+                    BufferedReader(InputStreamReader(input, "UTF-8")).use { it.readText() }
+                }.orEmpty()
+
+                if (code !in 200..299) {
+                    Log.e("NAVER_SEARCH", "HTTP $code: $body")
+                    return@withContext emptyList()
+                }
+
+                val root = JSONObject(body)
+                val items = root.optJSONArray("items") ?: JSONArray()
+                val results = mutableListOf<PlaceCandidate>()
+
+                for (i in 0 until items.length()) {
+                    val item = items.optJSONObject(i) ?: continue
+                    val rawTitle = item.optString("title")
+                    val title = stripHtml(rawTitle)
+                    val roadAddress = stripHtml(item.optString("roadAddress"))
+                    val address = if (roadAddress.isNotBlank()) roadAddress else stripHtml(item.optString("address"))
+
+                    val mapxRaw = item.optString("mapx").trim().toDoubleOrNull()
+                    val mapyRaw = item.optString("mapy").trim().toDoubleOrNull()
+                    if (title.isBlank() || mapxRaw == null || mapyRaw == null) continue
+
+                    // 지역 검색 API의 mapx/mapy 정수 좌표(10^7 스케일)를 위/경도로 변환
+                    val lng = if (abs(mapxRaw) > 1000.0) mapxRaw / 1e7 else mapxRaw
+                    val lat = if (abs(mapyRaw) > 1000.0) mapyRaw / 1e7 else mapyRaw
+
+                    if (lat in -90.0..90.0 && lng in -180.0..180.0) {
+                        results.add(
+                            PlaceCandidate(
+                                title = title,
+                                address = address,
+                                latLng = LatLng(lat, lng)
+                            )
+                        )
+                    }
+                }
+                results
+            } catch (e: Exception) {
+                Log.e("NAVER_SEARCH", "검색 요청 실패", e)
+                emptyList()
+            } finally {
+                conn?.disconnect()
+            }
+        }
 
     private fun loadFavoritePlaces(): MutableList<FavoritePlace> {
         val raw = prefs.getString(FAVORITES_KEY, null) ?: return mutableListOf()
@@ -272,10 +465,17 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         saveFavoritePlaces(updated)
     }
 
-    private fun geocodeAndSaveFavorite(destinationName: String) {
+    private fun saveFavoriteByName(destinationName: String) {
+        val cached = selectedCandidate
+        if (cached != null && cached.title.equals(destinationName, ignoreCase = true)) {
+            addFavoritePlace(FavoritePlace(cached.title, cached.latLng.latitude, cached.latLng.longitude))
+            Toast.makeText(this, "'${cached.title}' 즐겨찾기에 저장됨", Toast.LENGTH_SHORT).show()
+            return
+        }
+
         lifecycleScope.launch {
-            val latLng = geocodeDestination(destinationName)
-            if (latLng == null) {
+            val resolved = resolveDestination(destinationName)
+            if (resolved == null) {
                 Toast.makeText(
                     this@MainActivity,
                     "'$destinationName' 위치를 찾지 못해 즐겨찾기에 추가하지 못했습니다.",
@@ -283,8 +483,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 ).show()
                 return@launch
             }
-            addFavoritePlace(FavoritePlace(destinationName, latLng.latitude, latLng.longitude))
-            Toast.makeText(this@MainActivity, "'$destinationName' 즐겨찾기에 저장됨", Toast.LENGTH_SHORT).show()
+            addFavoritePlace(FavoritePlace(resolved.title, resolved.latLng.latitude, resolved.latLng.longitude))
+            Toast.makeText(this@MainActivity, "'${resolved.title}' 즐겨찾기에 저장됨", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -305,7 +505,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             .setTitle("즐겨찾기 목적지 (길게 누르면 삭제)")
             .setItems(labels) { _, which ->
                 val chosen = favorites[which]
-                etDestination.setText(chosen.title)
+                selectedCandidate = PlaceCandidate(chosen.title, "", chosen.toLatLng())
+                setDestinationTextSilently(chosen.title)
                 startTrackingWithLatLng(chosen.toLatLng(), chosen.title)
             }
             .setNegativeButton("닫기", null)
@@ -329,7 +530,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             }
     }
 
-    private suspend fun geocodeDestination(destinationName: String): LatLng? =
+    private suspend fun geocodeFallback(destinationName: String): LatLng? =
         withContext(Dispatchers.IO) {
             try {
                 val geocoder = Geocoder(this@MainActivity, Locale.KOREA)
@@ -345,6 +546,15 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 null
             }
         }
+
+    private suspend fun resolveDestination(destinationName: String): PlaceCandidate? {
+        val localResults = searchLocalPlaces(destinationName, display = 1)
+        if (localResults.isNotEmpty()) {
+            return localResults.first()
+        }
+        val geocoded = geocodeFallback(destinationName) ?: return null
+        return PlaceCandidate(title = destinationName, address = "", latLng = geocoded)
+    }
 
     private fun updateSoundLabel() {
         val soundType = prefs.getString("alarmSoundType", "DEFAULT")
@@ -366,14 +576,23 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun searchAndStartTracking(destinationName: String) {
+        val preselected = selectedCandidate
+        if (preselected != null && preselected.title.equals(destinationName, ignoreCase = true)) {
+            addFavoritePlace(
+                FavoritePlace(preselected.title, preselected.latLng.latitude, preselected.latLng.longitude)
+            )
+            startTrackingWithLatLng(preselected.latLng, preselected.title)
+            return
+        }
+
         btnStartService.isEnabled = false
         tvStatus.text = "'$destinationName' 위치 검색 중..."
 
         lifecycleScope.launch {
-            val latLng = geocodeDestination(destinationName)
+            val resolved = resolveDestination(destinationName)
             btnStartService.isEnabled = true
 
-            if (latLng == null) {
+            if (resolved == null) {
                 tvStatus.text = "알림이 중지되어 있습니다."
                 Toast.makeText(
                     this@MainActivity,
@@ -383,8 +602,12 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 return@launch
             }
 
-            addFavoritePlace(FavoritePlace(destinationName, latLng.latitude, latLng.longitude))
-            startTrackingWithLatLng(latLng, destinationName)
+            selectedCandidate = resolved
+            setDestinationTextSilently(resolved.title)
+            addFavoritePlace(
+                FavoritePlace(resolved.title, resolved.latLng.latitude, resolved.latLng.longitude)
+            )
+            startTrackingWithLatLng(resolved.latLng, resolved.title)
         }
     }
 
@@ -571,6 +794,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     override fun onPause() {
         super.onPause()
         sensorManager.unregisterListener(sensorListener)
+        suggestionPopup?.dismiss()
     }
 
     private fun checkServiceAndUpdateUI() {
@@ -584,19 +808,23 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         if (isRunning) {
             btnStartService.text = "하차 알림 종료하기"
             tvStatus.text = "'$destination' (으)로 이동 중... 알림 추적 중"
-            etDestination.setText(destination)
+            setDestinationTextSilently(destination)
             etDestination.isEnabled = false
+            suggestionPopup?.dismiss()
         } else {
             btnStartService.text = "하차 알림 시작하기"
             tvStatus.text = "알림이 중지되어 있습니다."
             etDestination.isEnabled = true
             if (etDestination.text.toString().isNotEmpty() && prefs.getString("destination", null) == null) {
-                etDestination.setText("")
+                selectedCandidate = null
+                setDestinationTextSilently("")
             }
         }
     }
 
     override fun onDestroy() {
+        autocompleteJob?.cancel()
+        suggestionPopup?.dismiss()
         userMarker?.map = null
         userMarker = null
         super.onDestroy()
