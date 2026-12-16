@@ -1,11 +1,9 @@
 package com.alarm.naerilggeoyang
 
 import android.Manifest
-import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.PointF
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -31,6 +29,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.core.graphics.toColorInt
 import androidx.lifecycle.lifecycleScope
 import com.naver.maps.geometry.LatLng
 import com.naver.maps.map.CameraUpdate
@@ -56,6 +56,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.time.Duration.Companion.milliseconds
 
 data class FavoritePlace(
     val title: String,
@@ -95,9 +96,12 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     companion object {
         // NAVER API HUB (naerilggeoyang 앱)에서 발급받은 Client ID / Client Secret 입력
-        private val NAVER_SEARCH_CLIENT_ID = BuildConfig.NAVER_SEARCH_CLIENT_ID
-        private val NAVER_SEARCH_CLIENT_SECRET = BuildConfig.NAVER_SEARCH_CLIENT_SECRET
+        private const val NAVER_SEARCH_CLIENT_ID = BuildConfig.NAVER_SEARCH_CLIENT_ID
+        private const val NAVER_SEARCH_CLIENT_SECRET = BuildConfig.NAVER_SEARCH_CLIENT_SECRET
         private const val NAVER_LOCAL_SEARCH_URL = "https://naverapihub.apigw.ntruss.com/search/v1/local"
+        private const val LOCATION_PERMISSION_REQUEST_CODE = 1000
+        private const val ALERT_RADIUS_METERS = 500.0
+        private const val FAVORITES_KEY = "favoritePlacesJson"
     }
 
     private lateinit var etDestination: EditText
@@ -119,12 +123,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private var isProgrammaticTextChange: Boolean = false
     private var selectedCandidate: PlaceCandidate? = null
 
-    private val LOCATION_PERMISSION_REQUEST_CODE = 1000
-    private val ALERT_RADIUS_METERS = 500.0
-    private val FAVORITES_KEY = "favoritePlacesJson"
-
     private val prefs: SharedPreferences by lazy {
-        getSharedPreferences("AppPrefs", Context.MODE_PRIVATE)
+        getSharedPreferences("AppPrefs", MODE_PRIVATE)
     }
 
     private val pickAudioLauncher = registerForActivityResult(
@@ -137,11 +137,11 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
                 val fileName = queryDisplayName(uri) ?: "선택한 음원"
-                prefs.edit()
-                    .putString("alarmSoundType", "CUSTOM")
-                    .putString("customAlarmUri", uri.toString())
-                    .putString("customAlarmName", fileName)
-                    .apply()
+                prefs.edit {
+                    putString("alarmSoundType", "CUSTOM")
+                    putString("customAlarmUri", uri.toString())
+                    putString("customAlarmName", fileName)
+                }
 
                 updateSoundLabel()
                 Toast.makeText(this, "알람음 설정: $fileName", Toast.LENGTH_SHORT).show()
@@ -186,7 +186,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
         etDestination = findViewById(R.id.etDestination)
@@ -218,33 +218,17 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             true
         }
 
-        // activity_main.xml에 btnFavorites / btnAddFavorite 버튼을 추가한 경우 자동 연결
-        val favListResId = resources.getIdentifier("btnFavorites", "id", packageName)
-        if (favListResId != 0) {
-            findViewById<Button>(favListResId)?.setOnClickListener {
-                suggestionPopup?.dismiss()
-                showFavoritePlacesDialog()
-            }
-        }
-
-        val addFavResId = resources.getIdentifier("btnAddFavorite", "id", packageName)
-        if (addFavResId != 0) {
-            findViewById<Button>(addFavResId)?.setOnClickListener {
-                val inputName = etDestination.text.toString().trim()
-                if (inputName.isEmpty()) {
-                    Toast.makeText(this, "즐겨찾기에 추가할 목적지를 먼저 입력해주세요!", Toast.LENGTH_SHORT).show()
-                } else {
-                    saveFavoriteByName(inputName)
-                }
-            }
+        findViewById<Button?>(R.id.btnFavorites)?.setOnClickListener {
+            suggestionPopup?.dismiss()
+            showFavoritePlacesDialog()
         }
 
         btnDefaultSound.setOnClickListener {
-            prefs.edit()
-                .putString("alarmSoundType", "DEFAULT")
-                .remove("customAlarmUri")
-                .remove("customAlarmName")
-                .apply()
+            prefs.edit{
+                putString("alarmSoundType", "DEFAULT")
+                remove("customAlarmUri")
+                remove("customAlarmName")
+            }
             updateSoundLabel()
             Toast.makeText(this, "시스템 기본 알람음으로 설정했습니다.", Toast.LENGTH_SHORT).show()
         }
@@ -297,7 +281,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 }
 
                 autocompleteJob = lifecycleScope.launch {
-                    delay(300L)
+                    delay(300.milliseconds)
                     val candidates = searchLocalPlaces(query, display = 5)
                     if (!etDestination.isEnabled || etDestination.text.toString().trim() != query) {
                         return@launch
@@ -347,13 +331,10 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun stripHtml(raw: String): String {
-        val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString()
-        } else {
-            @Suppress("DEPRECATION")
-            Html.fromHtml(raw).toString()
-        }
-        return decoded.replace("\\/", "/").trim()
+            return Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY)
+                .toString()
+                .replace("\\\\/", "/")
+                .trim()
     }
 
     private suspend fun searchLocalPlaces(query: String, display: Int = 5): List<PlaceCandidate> =
@@ -398,7 +379,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                     val rawTitle = item.optString("title")
                     val title = stripHtml(rawTitle)
                     val roadAddress = stripHtml(item.optString("roadAddress"))
-                    val address = if (roadAddress.isNotBlank()) roadAddress else stripHtml(item.optString("address"))
+                    val address = roadAddress.ifBlank { stripHtml(item.optString("address")) }
 
                     val mapxRaw = item.optString("mapx").trim().toDoubleOrNull()
                     val mapyRaw = item.optString("mapy").trim().toDoubleOrNull()
@@ -446,7 +427,9 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private fun saveFavoritePlaces(list: List<FavoritePlace>) {
         val arr = JSONArray()
         list.forEach { arr.put(it.toJson()) }
-        prefs.edit().putString(FAVORITES_KEY, arr.toString()).apply()
+        prefs.edit{
+            putString(FAVORITES_KEY, arr.toString())
+        }
     }
 
     private fun addFavoritePlace(place: FavoritePlace) {
@@ -463,29 +446,6 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             it.title == target.title && abs(it.lat - target.lat) < 1e-6 && abs(it.lng - target.lng) < 1e-6
         }
         saveFavoritePlaces(updated)
-    }
-
-    private fun saveFavoriteByName(destinationName: String) {
-        val cached = selectedCandidate
-        if (cached != null && cached.title.equals(destinationName, ignoreCase = true)) {
-            addFavoritePlace(FavoritePlace(cached.title, cached.latLng.latitude, cached.latLng.longitude))
-            Toast.makeText(this, "'${cached.title}' 즐겨찾기에 저장됨", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        lifecycleScope.launch {
-            val resolved = resolveDestination(destinationName)
-            if (resolved == null) {
-                Toast.makeText(
-                    this@MainActivity,
-                    "'$destinationName' 위치를 찾지 못해 즐겨찾기에 추가하지 못했습니다.",
-                    Toast.LENGTH_SHORT
-                ).show()
-                return@launch
-            }
-            addFavoritePlace(FavoritePlace(resolved.title, resolved.latLng.latitude, resolved.latLng.longitude))
-            Toast.makeText(this@MainActivity, "'${resolved.title}' 즐겨찾기에 저장됨", Toast.LENGTH_SHORT).show()
-        }
     }
 
     private fun showFavoritePlacesDialog() {
@@ -586,7 +546,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
 
         btnStartService.isEnabled = false
-        tvStatus.text = "'$destinationName' 위치 검색 중..."
+        tvStatus.text = getString(R.string.searching_destination, destinationName)
 
         lifecycleScope.launch {
             val resolved = resolveDestination(destinationName)
@@ -614,12 +574,12 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private fun startTrackingWithLatLng(latLng: LatLng, destinationName: String) {
         drawDestinationOverlay(latLng, destinationName)
 
-        prefs.edit()
-            .putBoolean("isServiceRunning", true)
-            .putString("destination", destinationName)
-            .putFloat("destLat", latLng.latitude.toFloat())
-            .putFloat("destLng", latLng.longitude.toFloat())
-            .apply()
+        prefs.edit {
+            putBoolean("isServiceRunning", true)
+            putString("destination", destinationName)
+            putFloat("destLat", latLng.latitude.toFloat())
+            putFloat("destLng", latLng.longitude.toFloat())
+        }
 
         val intent = Intent(this@MainActivity, MyLocationService::class.java).apply {
             putExtra("DESTINATION", destinationName)
@@ -627,11 +587,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             putExtra("DEST_LNG", latLng.longitude)
             putExtra("RADIUS", ALERT_RADIUS_METERS)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
+        startForegroundService(intent)
 
         updateUI(true, destinationName)
         Toast.makeText(
@@ -656,8 +612,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         destinationCircle = CircleOverlay().apply {
             center = latLng
             radius = ALERT_RADIUS_METERS
-            color = Color.parseColor("#33FF0000")
-            outlineColor = Color.parseColor("#CCFF0000")
+            color = "#33FF0000".toColorInt()
+            outlineColor = "#CCFF0000".toColorInt()
             outlineWidth = 4
             map = naverMap
         }
@@ -669,12 +625,12 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private fun stopTracking() {
         Log.d("MAIN_DEBUG", "stopTracking() 실행됨!")
 
-        prefs.edit()
-            .putBoolean("isServiceRunning", false)
-            .remove("destination")
-            .remove("destLat")
-            .remove("destLng")
-            .apply()
+        prefs.edit {
+            putBoolean("isServiceRunning", false)
+            remove("destination")
+            remove("destLat")
+            remove("destLng")
+        }
 
         val intent = Intent(this, MyLocationService::class.java)
         val stopped = stopService(intent)
@@ -690,15 +646,11 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         Toast.makeText(this, "하차 알림 추적을 종료합니다.", Toast.LENGTH_SHORT).show()
     }
 
-    private fun dpToPx(dp: Float): Int {
-        return (dp * resources.displayMetrics.density).toInt()
-    }
-
     private fun updateUserMarker(latLng: LatLng, bearing: Float = 0f) {
         if (!::naverMap.isInitialized) return
         if (!latLng.latitude.isFinite() || !latLng.longitude.isFinite()) return
 
-        val sizePx = dpToPx(22f)
+        val sizePx = (22f * resources.displayMetrics.density).toInt()
 
         if (userMarker == null) {
             userMarker = Marker().apply {
@@ -807,7 +759,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         Log.d("MAIN_DEBUG", "updateUI 호출됨 - isRunning: $isRunning")
         if (isRunning) {
             btnStartService.text = "하차 알림 종료하기"
-            tvStatus.text = "'$destination' (으)로 이동 중... 알림 추적 중"
+            tvStatus.text = getString(R.string.tracking_destination, destination)
             setDestinationTextSilently(destination)
             etDestination.isEnabled = false
             suggestionPopup?.dismiss()

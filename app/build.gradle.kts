@@ -55,7 +55,7 @@ android {
 }
 
 dependencies {
-    implementation("com.google.android.gms:play-services-location:21.2.0")
+    implementation(libs.play.services.location)
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.constraintlayout)
@@ -65,5 +65,5 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
     // 네이버 지도 SDK
-    implementation("com.naver.maps:map-sdk:3.21.0")
+    implementation(libs.naver.map.sdk)
 }

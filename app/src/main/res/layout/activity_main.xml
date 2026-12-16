@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
     <!-- 네이버 지도 뷰 (화면 전체 배경) -->
 
     <!-- 상단 조작 패널 (목적지 입력, 음원 설정 및 버튼) -->
+
     <FrameLayout
         android:id="@+id/mapView"
         android:layout_width="match_parent"
@@ -22,17 +24,21 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="내릴꺼양 🐑"
+            android:text="@string/title"
             android:textSize="24sp"
             android:textStyle="bold"
-            android:layout_marginBottom="16dp" />
+            android:layout_marginBottom="16dp"
+            tools:ignore="EdgeToEdge" />
 
         <!-- 목적지 입력창 -->
         <EditText
             android:id="@+id/etDestination"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="목적지 이름을 입력하세요 (예: 강남역)"
+            android:autofillHints="none"
+            android:hint="@string/hint_destination"
+            android:textColor="#111111"
+            android:textColorHint="#666666"
             android:inputType="text"
             android:padding="12dp"
             android:background="?android:attr/editTextBackground"
@@ -43,13 +49,15 @@
             android:id="@+id/tvSelectedSound"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="알람음: 시스템 기본 알람음"
+            android:text="@string/now_alarm"
             android:textSize="13sp"
             android:textColor="#333333"
-            android:layout_marginBottom="8dp" />
+            android:layout_marginBottom="8dp"
+            tools:ignore="EdgeToEdge" />
 
         <!-- 기본 알람음 / 내 파일 선택 버튼 영역 -->
         <LinearLayout
+            style="?android:attr/buttonBarStyle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
@@ -57,27 +65,40 @@
             >
 
             <Button
+                style="?android:attr/buttonBarStyle"
                 android:id="@+id/btnDefaultSound"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="기본 알람음"
+                android:text="@string/basic_alarm"
                 android:textSize="14sp"
                 android:layout_marginEnd="6dp"
                 android:textColor="#FFFFFF"
-                android:backgroundTint="#BBDEFB"
+                android:backgroundTint="#90CAF9"
+                android:shadowColor="#66000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="2"
+                tools:ignore="TextContrastCheck"
                 />
 
             <Button
+                style="?android:attr/buttonBarStyle"
                 android:id="@+id/btnPickFile"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="내 파일 선택"
+                android:text="@string/select_alarm"
                 android:textSize="14sp"
                 android:layout_marginStart="6dp"
                 android:textColor="#FFFFFF"
-                android:backgroundTint="#BBDEFB" />
+                android:backgroundTint="#90CAF9"
+                android:shadowColor="#66000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="2"
+                tools:ignore="TextContrastCheck"
+                />
         </LinearLayout>
 
         <!-- 즐겨찾기 버튼 -->
@@ -85,8 +106,14 @@
             android:id="@+id/btnFavorites"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="즐겨찾기"
-            android:backgroundTint="#DCEDC8"
+            android:text="@string/bookmark"
+            android:textColor="#FFFFFF"
+            android:backgroundTint="#FFF59D"
+            android:shadowColor="#66000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="2"
+            tools:ignore="TextContrastCheck"
             />
 
         <!-- 위치 알림 시작/종료 버튼 -->
@@ -94,20 +121,27 @@
             android:id="@+id/btnStartService"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="하차 알림 시작하기"
+            android:text="@string/alarm_start"
             android:textSize="16sp"
             android:padding="12dp"
-            android:backgroundTint="#FFCDD2" />
+            android:backgroundTint="#FFCDD2"
+            android:shadowColor="#66000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="2"
+            tools:ignore="TextContrastCheck"
+            />
 
         <!-- 상태 표시 문구 -->
         <TextView
             android:id="@+id/tvStatus"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="알림이 중지되어 있습니다."
+            android:text="@string/condition_alarm_stop"
             android:textSize="14sp"
             android:textColor="#555555"
-            android:layout_marginTop="10dp" />
+            android:layout_marginTop="10dp"
+            tools:ignore="EdgeToEdge" />
 
     </LinearLayout>
 
