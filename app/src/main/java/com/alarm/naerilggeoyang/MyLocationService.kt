@@ -16,6 +16,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.IBinder
 import android.os.Looper
+import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -148,18 +149,39 @@ class MyLocationService : Service() {
         mediaPlayer = createAndStartPlayer(targetUri) ?: fallbackUri?.let { createAndStartPlayer(it) }
     }
 
+    private fun findPreferredHeadsetDevice(): AudioDeviceInfo? {
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return devices.firstOrNull { device ->
+            when (device.type) {
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+                AudioDeviceInfo.TYPE_AUX_LINE -> true
+                else -> false
+            }
+        }
+    }
+
     private fun createAndStartPlayer(uri: Uri): MediaPlayer? {
         return try {
             MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
                 setDataSource(this@MyLocationService, uri)
                 isLooping = true
                 prepare()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    findPreferredHeadsetDevice()?.let { device ->
+                        setPreferredDevice(device)
+                    }
+                }
                 start()
             }
         } catch (e: Exception) {
