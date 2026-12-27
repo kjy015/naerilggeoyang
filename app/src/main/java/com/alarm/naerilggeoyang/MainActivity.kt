@@ -100,7 +100,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         private const val NAVER_SEARCH_CLIENT_SECRET = BuildConfig.NAVER_SEARCH_CLIENT_SECRET
         private const val NAVER_LOCAL_SEARCH_URL = "https://naverapihub.apigw.ntruss.com/search/v1/local"
         private const val LOCATION_PERMISSION_REQUEST_CODE = 1000
-        private const val ALERT_RADIUS_METERS = 500.0
+        private const val ALERT_RADIUS_METERS = 800.0
         private const val FAVORITES_KEY = "favoritePlacesJson"
     }
 
@@ -224,7 +224,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
 
         btnDefaultSound.setOnClickListener {
-            prefs.edit{
+            prefs.edit {
                 putString("alarmSoundType", "DEFAULT")
                 remove("customAlarmUri")
                 remove("customAlarmName")
@@ -331,10 +331,10 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun stripHtml(raw: String): String {
-            return Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY)
-                .toString()
-                .replace("\\\\/", "/")
-                .trim()
+        return Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY)
+            .toString()
+            .replace("\\\\/", "/")
+            .trim()
     }
 
     private suspend fun searchLocalPlaces(query: String, display: Int = 5): List<PlaceCandidate> =
@@ -427,7 +427,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private fun saveFavoritePlaces(list: List<FavoritePlace>) {
         val arr = JSONArray()
         list.forEach { arr.put(it.toJson()) }
-        prefs.edit{
+        prefs.edit {
             putString(FAVORITES_KEY, arr.toString())
         }
     }
@@ -592,7 +592,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         updateUI(true, destinationName)
         Toast.makeText(
             this@MainActivity,
-            "하차 알림 추적을 시작합니다. (반경 ${ALERT_RADIUS_METERS.toInt()}m)",
+            "하차 알림 추적을 시작합니다. (1차 ${ALERT_RADIUS_METERS.toInt()}m / 최종 400m)",
             Toast.LENGTH_SHORT
         ).show()
     }

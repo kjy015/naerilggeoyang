@@ -106,6 +106,7 @@
             android:id="@+id/btnFavorites"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
             android:text="@string/bookmark"
             android:textColor="#FFFFFF"
             android:backgroundTint="#FFF59D"
@@ -113,8 +114,7 @@
             android:shadowDx="0"
             android:shadowDy="1"
             android:shadowRadius="2"
-            tools:ignore="TextContrastCheck"
-            />
+            tools:ignore="TextContrastCheck" />
 
         <!-- 위치 알림 시작/종료 버튼 -->
         <Button
@@ -123,14 +123,14 @@
             android:layout_height="wrap_content"
             android:text="@string/alarm_start"
             android:textSize="16sp"
+            android:textColor="#FFFFFF"
             android:padding="12dp"
             android:backgroundTint="#FFCDD2"
             android:shadowColor="#66000000"
             android:shadowDx="0"
             android:shadowDy="1"
             android:shadowRadius="2"
-            tools:ignore="TextContrastCheck"
-            />
+            tools:ignore="TextContrastCheck" />
 
         <!-- 상태 표시 문구 -->
         <TextView
