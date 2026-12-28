@@ -5,7 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.Location
 import android.media.AudioAttributes
@@ -16,8 +19,10 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -34,6 +39,10 @@ class MyLocationService : Service() {
         private const val ALERT_CHANNEL_SOUND = "alert_channel_sound"
         private const val ALERT_CHANNEL_VIBRATE = "alert_channel_vibrate"
         private const val NOTIFICATION_ID = 1
+
+        private const val VIBRATE_ON_MS = 700L
+        private const val VIBRATE_OFF_MS = 250L
+        private const val VIBRATE_CYCLE_MS = VIBRATE_ON_MS + VIBRATE_OFF_MS
     }
 
     private lateinit var fusedLocationClient: FusedLocationProviderClient
@@ -43,9 +52,11 @@ class MyLocationService : Service() {
     private var mediaPlayer: MediaPlayer? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var hasAudioFocus: Boolean = false
+    private var isNoisyReceiverRegistered: Boolean = false
 
     private var vibrator: Vibrator? = null
     private var isVibrating: Boolean = false
+    private val vibrationHandler = Handler(Looper.getMainLooper())
 
     private var destLat: Double = 0.0
     private var destLng: Double = 0.0
@@ -53,6 +64,25 @@ class MyLocationService : Service() {
 
     private var alerted800m: Boolean = false
     private var alerted400m: Boolean = false
+
+    // 이어폰 분리 감지 시 알람 소리 중지
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                Log.d("ALARM_DEBUG", "이어폰 분리 감지 -> 알람 소리 중지")
+                stopLoopingAlarm()
+            }
+        }
+    }
+
+    // 화면 꺼짐으로 시스템이 진동을 취소해도 다음 주기에 다시 울리도록 하는 루프
+    private val vibrationRunnable = object : Runnable {
+        override fun run() {
+            if (!isVibrating) return
+            vibrateOnce()
+            vibrationHandler.postDelayed(this, VIBRATE_CYCLE_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -139,42 +169,75 @@ class MyLocationService : Service() {
         }
     }
 
+    private fun vibrateOnce() {
+        val vib = vibrator ?: return
+        if (!vib.hasVibrator()) return
+
+        try {
+            val effect = if (vib.hasAmplitudeControl()) {
+                VibrationEffect.createOneShot(VIBRATE_ON_MS, 255)
+            } else {
+                VibrationEffect.createOneShot(VIBRATE_ON_MS, VibrationEffect.DEFAULT_AMPLITUDE)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attrs = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_ALARM)
+                    .build()
+                vib.vibrate(effect, attrs)
+            } else {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .build()
+                @Suppress("DEPRECATION")
+                vib.vibrate(effect, attrs)
+            }
+        } catch (e: Exception) {
+            Log.e("ALARM_DEBUG", "단발 진동 실행 실패", e)
+        }
+    }
+
     private fun startLoopingVibration() {
         val vib = vibrator ?: return
         if (!vib.hasVibrator() || isVibrating) return
 
-        val timings = longArrayOf(0L, 700L, 250L)
-        val amplitudes = intArrayOf(0, 255, 0)
-
-        try {
-            val effect = if (vib.hasAmplitudeControl()) {
-                VibrationEffect.createWaveform(timings, amplitudes, 0)
-            } else {
-                VibrationEffect.createWaveform(timings, 0)
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val attrs = android.os.VibrationAttributes.Builder()
-                    .setUsage(android.os.VibrationAttributes.USAGE_ALARM)
-                    .build()
-                vib.vibrate(effect, attrs)
-            } else {
-                @Suppress("DEPRECATION")
-                vib.vibrate(effect)
-            }
-            isVibrating = true
-        } catch (e: Exception) {
-            Log.e("ALARM_DEBUG", "진동 시작 실패", e)
-            isVibrating = false
-        }
+        isVibrating = true
+        vibrationHandler.removeCallbacks(vibrationRunnable)
+        vibrationHandler.post(vibrationRunnable)
     }
 
     private fun stopLoopingVibration() {
+        isVibrating = false
+        vibrationHandler.removeCallbacks(vibrationRunnable)
         try {
             vibrator?.cancel()
         } catch (_: Exception) {
         }
-        isVibrating = false
+    }
+
+    private fun registerNoisyReceiver() {
+        if (isNoisyReceiverRegistered) return
+        try {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            ContextCompat.registerReceiver(
+                this,
+                noisyReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            isNoisyReceiverRegistered = true
+        } catch (e: Exception) {
+            Log.e("ALARM_DEBUG", "noisyReceiver 등록 실패", e)
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!isNoisyReceiverRegistered) return
+        try {
+            unregisterReceiver(noisyReceiver)
+        } catch (_: IllegalArgumentException) {
+        }
+        isNoisyReceiverRegistered = false
     }
 
     private fun resolveAlarmUri(): Uri {
@@ -235,6 +298,7 @@ class MyLocationService : Service() {
             return
         }
         mediaPlayer = player
+        registerNoisyReceiver()
     }
 
     private fun createAndStartPlayer(uri: Uri): MediaPlayer? {
@@ -258,6 +322,7 @@ class MyLocationService : Service() {
     }
 
     private fun stopLoopingAlarm() {
+        unregisterNoisyReceiver()
         mediaPlayer?.let { player ->
             try {
                 if (player.isPlaying) {

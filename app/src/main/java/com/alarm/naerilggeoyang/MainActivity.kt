@@ -102,6 +102,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         private const val LOCATION_PERMISSION_REQUEST_CODE = 1000
         private const val ALERT_RADIUS_METERS = 800.0
         private const val FAVORITES_KEY = "favoritePlacesJson"
+        private const val ARROW_HEADING_OFFSET_DEG = 270f
     }
 
     private lateinit var etDestination: EditText
@@ -120,6 +121,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     private var suggestionPopup: ListPopupWindow? = null
     private var autocompleteJob: Job? = null
+    private var startSearchJob: Job? = null
+    private var searchGeneration: Long = 0L
     private var isProgrammaticTextChange: Boolean = false
     private var selectedCandidate: PlaceCandidate? = null
 
@@ -157,6 +160,17 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private var currentAzimuthDeg: Float = 0f
     private var hasSensorReading: Boolean = false
 
+    private fun computeArrowAngle(azimuthDeg: Float): Float {
+        return (azimuthDeg + ARROW_HEADING_OFFSET_DEG) % 360f
+    }
+
+    private fun invalidatePendingStartSearch() {
+        searchGeneration++
+        startSearchJob?.cancel()
+        startSearchJob = null
+        btnStartService.isEnabled = true
+    }
+
     private val sensorListener = object : SensorEventListener {
         private val rotationMatrix = FloatArray(9)
         private val orientationAngles = FloatArray(3)
@@ -171,8 +185,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 currentAzimuthDeg = azimuthDeg
                 hasSensorReading = true
 
-                // 화살표 원본이 오른쪽(90도 방향)을 향하므로 방향 기준 보정
-                val arrowAngle = (azimuthDeg + 270f) % 360f
+                // 화살표 원본이 오른쪽(90도 방향)을 향하므로 180도 반전 보정(+270도)
+                val arrowAngle = computeArrowAngle(azimuthDeg)
                 if (arrowAngle.isFinite()) {
                     userMarker?.angle = arrowAngle
                 }
@@ -269,6 +283,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 if (isProgrammaticTextChange) return
 
                 val query = s?.toString()?.trim().orEmpty()
+                invalidatePendingStartSearch()
+
                 // 사용자가 직접 글자를 수정하면 기존 선택 좌표 무효화
                 if (selectedCandidate != null && selectedCandidate?.title != query) {
                     selectedCandidate = null
@@ -308,6 +324,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         popup.setOnItemClickListener { _, _, position, _ ->
             if (position in candidates.indices) {
                 val chosen = candidates[position]
+                invalidatePendingStartSearch()
                 selectedCandidate = chosen
                 setDestinationTextSilently(chosen.title)
                 popup.dismiss()
@@ -340,7 +357,13 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private suspend fun searchLocalPlaces(query: String, display: Int = 5): List<PlaceCandidate> =
         withContext(Dispatchers.IO) {
             if (query.isBlank()) return@withContext emptyList()
-            if (NAVER_SEARCH_CLIENT_ID.startsWith("여기에_") || NAVER_SEARCH_CLIENT_SECRET.startsWith("여기에_")) {
+
+            val clientId = NAVER_SEARCH_CLIENT_ID.trim()
+            val clientSecret = NAVER_SEARCH_CLIENT_SECRET.trim()
+            if (
+                clientId.isBlank() || clientSecret.isBlank() ||
+                clientId.startsWith("여기에_") || clientSecret.startsWith("여기에_")
+            ) {
                 Log.w("NAVER_SEARCH", "NAVER API HUB Client ID / Secret이 설정되지 않았습니다.")
                 return@withContext emptyList()
             }
@@ -354,8 +377,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                     requestMethod = "GET"
                     connectTimeout = 5000
                     readTimeout = 5000
-                    setRequestProperty("X-NCP-APIGW-API-KEY-ID", NAVER_SEARCH_CLIENT_ID.trim())
-                    setRequestProperty("X-NCP-APIGW-API-KEY", NAVER_SEARCH_CLIENT_SECRET.trim())
+                    setRequestProperty("X-NCP-APIGW-API-KEY-ID", clientId)
+                    setRequestProperty("X-NCP-APIGW-API-KEY", clientSecret)
                     setRequestProperty("Accept", "application/json")
                 }
 
@@ -434,8 +457,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     private fun addFavoritePlace(place: FavoritePlace) {
         val updated = loadFavoritePlaces().filterNot {
-            it.title.equals(place.title, ignoreCase = true) ||
-                    (abs(it.lat - place.lat) < 1e-5 && abs(it.lng - place.lng) < 1e-5)
+            val sameCoords = abs(it.lat - place.lat) < 1e-5 && abs(it.lng - place.lng) < 1e-5
+            sameCoords
         }.toMutableList()
         updated.add(0, place)
         saveFavoritePlaces(updated.take(20))
@@ -465,6 +488,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             .setTitle("즐겨찾기 목적지 (길게 누르면 삭제)")
             .setItems(labels) { _, which ->
                 val chosen = favorites[which]
+                invalidatePendingStartSearch()
                 selectedCandidate = PlaceCandidate(chosen.title, "", chosen.toLatLng())
                 setDestinationTextSilently(chosen.title)
                 startTrackingWithLatLng(chosen.toLatLng(), chosen.title)
@@ -538,6 +562,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private fun searchAndStartTracking(destinationName: String) {
         val preselected = selectedCandidate
         if (preselected != null && preselected.title.equals(destinationName, ignoreCase = true)) {
+            invalidatePendingStartSearch()
             addFavoritePlace(
                 FavoritePlace(preselected.title, preselected.latLng.latitude, preselected.latLng.longitude)
             )
@@ -545,12 +570,23 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             return
         }
 
+        val requestId = ++searchGeneration
+        startSearchJob?.cancel()
         btnStartService.isEnabled = false
         tvStatus.text = getString(R.string.searching_destination, destinationName)
 
-        lifecycleScope.launch {
-            val resolved = resolveDestination(destinationName)
-            btnStartService.isEnabled = true
+        startSearchJob = lifecycleScope.launch {
+            val resolved = try {
+                resolveDestination(destinationName)
+            } finally {
+                if (requestId == searchGeneration) {
+                    btnStartService.isEnabled = true
+                }
+            }
+
+            if (requestId != searchGeneration || isFinishing || isDestroyed) {
+                return@launch
+            }
 
             if (resolved == null) {
                 tvStatus.text = "알림이 중지되어 있습니다."
@@ -624,6 +660,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     private fun stopTracking() {
         Log.d("MAIN_DEBUG", "stopTracking() 실행됨!")
+        invalidatePendingStartSearch()
 
         prefs.edit {
             putBoolean("isServiceRunning", false)
@@ -665,7 +702,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         userMarker?.apply {
             position = latLng
             val targetAngle = if (hasSensorReading) {
-                (currentAzimuthDeg + 90f) % 360f
+                computeArrowAngle(currentAzimuthDeg)
             } else {
                 bearing
             }
@@ -776,6 +813,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     override fun onDestroy() {
         autocompleteJob?.cancel()
+        startSearchJob?.cancel()
         suggestionPopup?.dismiss()
         userMarker?.map = null
         userMarker = null
