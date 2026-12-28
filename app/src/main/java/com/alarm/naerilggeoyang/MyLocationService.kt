@@ -5,51 +5,92 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.Location
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.google.android.gms.location.*
 
 class MyLocationService : Service() {
 
-    private val CHANNEL_ID = "location_service_channel"
-    private val ALERT_CHANNEL_SOUND = "alert_channel_sound"
-    private val ALERT_CHANNEL_VIBRATE = "alert_channel_vibrate"
-    private val NOTIFICATION_ID = 1
+    companion object {
+        private const val CHANNEL_ID = "location_service_channel"
+        private const val ALERT_CHANNEL_SOUND = "alert_channel_sound"
+        private const val ALERT_CHANNEL_VIBRATE = "alert_channel_vibrate"
+        private const val NOTIFICATION_ID = 1
+
+        private const val VIBRATE_ON_MS = 700L
+        private const val VIBRATE_OFF_MS = 250L
+        private const val VIBRATE_CYCLE_MS = VIBRATE_ON_MS + VIBRATE_OFF_MS
+    }
 
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     private lateinit var locationCallback: LocationCallback
     private lateinit var audioManager: AudioManager
 
     private var mediaPlayer: MediaPlayer? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus: Boolean = false
+    private var isNoisyReceiverRegistered: Boolean = false
+
+    private var vibrator: Vibrator? = null
+    private var isVibrating: Boolean = false
+    private val vibrationHandler = Handler(Looper.getMainLooper())
 
     private var destLat: Double = 0.0
     private var destLng: Double = 0.0
     private var destinationName: String = "목적지"
 
-    private var alerted1km: Boolean = false
-    private var alerted500m: Boolean = false
-    private var alerted300m: Boolean = false
+    private var alerted800m: Boolean = false
+    private var alerted400m: Boolean = false
+
+    // 이어폰 분리 감지 시 알람 소리 중지
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                Log.d("ALARM_DEBUG", "이어폰 분리 감지 -> 알람 소리 중지")
+                stopLoopingAlarm()
+            }
+        }
+    }
+
+    // 화면 꺼짐으로 시스템이 진동을 취소해도 다음 주기에 다시 울리도록 하는 루프
+    private val vibrationRunnable = object : Runnable {
+        override fun run() {
+            if (!isVibrating) return
+            vibrateOnce()
+            vibrationHandler.postDelayed(this, VIBRATE_CYCLE_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
 
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+        vibrator = createVibrator()
 
         locationCallback = object : LocationCallback() {
             override fun onLocationResult(locationResult: LocationResult) {
@@ -65,33 +106,27 @@ class MyLocationService : Service() {
 
                         val hasHeadset = isHeadsetConnected()
 
-                        if (distance <= 300.0 && !alerted300m) {
-                            alerted1km = true
-                            alerted500m = true
-                            alerted300m = true
+                        if (distance <= 400.0 && !alerted400m) {
+                            alerted800m = true
+                            alerted400m = true
 
-                            // 위치 업데이트는 멈춰 불필요한 재알림 방지 (알람 소리는 사용자가 끌 때까지 유지)
+                            // 위치 업데이트는 멈춰 불필요한 재알림 방지 (알람 소리/진동은 사용자가 끌 때까지 유지)
                             fusedLocationClient.removeLocationUpdates(locationCallback)
 
-                            // 300m 알림은 소리 없이 표시 (소리는 MediaPlayer가 전담)
-                            triggerStepAlert(300, "🚨 목적지 근처 도착! 앱에서 알림을 종료하세요!", false)
-                            // 시범 테스트용(나중에 이거 지우고 밑의 주석 풀기): 이어폰 없이도 300m 반복 알람 울림
-                            startLoopingAlarm()
+                            // 400m 알림은 소리 없이 표시 (소리/진동은 서비스가 전담)
+                            triggerStepAlert(400, "🚨 목적지 근처 도착! 앱에서 알림을 종료하세요!", false)
 
-                            /*
+                            // 이어폰 연결 시: 소리 + 강한 연속 진동
+                            // 이어폰 미연결 시: 강한 연속 진동만
                             if (hasHeadset) {
                                 startLoopingAlarm()
+                            } else {
+                                stopLoopingAlarm()
                             }
-                            */
-
-                        } else if (distance <= 500.0 && !alerted500m) {
-                            alerted1km = true
-                            alerted500m = true
-                            triggerStepAlert(500, "목적지가 500m 앞입니다. 내릴 준비를 하세요!", hasHeadset)
-                        } else if (distance <= 1000.0 && !alerted1km) {
-                            alerted1km = true
-                            triggerStepAlert(1000, "곧 목적지에 접근합니다 (약 1km 전)", false)
-
+                            startLoopingVibration()
+                        } else if (distance <= 800.0 && !alerted800m) {
+                            alerted800m = true
+                            triggerStepAlert(800, "목적지가 800m 앞입니다. 내릴 준비를 하세요!", hasHeadset)
                         }
                     }
                 }
@@ -107,9 +142,9 @@ class MyLocationService : Service() {
         }
 
         stopLoopingAlarm()
-        alerted1km = false
-        alerted500m = false
-        alerted300m = false
+        stopLoopingVibration()
+        alerted800m = false
+        alerted400m = false
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("내릴꺼양 🐑")
@@ -124,27 +159,146 @@ class MyLocationService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun createVibrator(): Vibrator? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val manager = getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            manager?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
+    private fun vibrateOnce() {
+        val vib = vibrator ?: return
+        if (!vib.hasVibrator()) return
+
+        try {
+            val effect = if (vib.hasAmplitudeControl()) {
+                VibrationEffect.createOneShot(VIBRATE_ON_MS, 255)
+            } else {
+                VibrationEffect.createOneShot(VIBRATE_ON_MS, VibrationEffect.DEFAULT_AMPLITUDE)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attrs = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_ALARM)
+                    .build()
+                vib.vibrate(effect, attrs)
+            } else {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .build()
+                @Suppress("DEPRECATION")
+                vib.vibrate(effect, attrs)
+            }
+        } catch (e: Exception) {
+            Log.e("ALARM_DEBUG", "단발 진동 실행 실패", e)
+        }
+    }
+
+    private fun startLoopingVibration() {
+        val vib = vibrator ?: return
+        if (!vib.hasVibrator() || isVibrating) return
+
+        isVibrating = true
+        vibrationHandler.removeCallbacks(vibrationRunnable)
+        vibrationHandler.post(vibrationRunnable)
+    }
+
+    private fun stopLoopingVibration() {
+        isVibrating = false
+        vibrationHandler.removeCallbacks(vibrationRunnable)
+        try {
+            vibrator?.cancel()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun registerNoisyReceiver() {
+        if (isNoisyReceiverRegistered) return
+        try {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            ContextCompat.registerReceiver(
+                this,
+                noisyReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            isNoisyReceiverRegistered = true
+        } catch (e: Exception) {
+            Log.e("ALARM_DEBUG", "noisyReceiver 등록 실패", e)
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!isNoisyReceiverRegistered) return
+        try {
+            unregisterReceiver(noisyReceiver)
+        } catch (_: IllegalArgumentException) {
+        }
+        isNoisyReceiverRegistered = false
+    }
+
     private fun resolveAlarmUri(): Uri {
-        val prefs = getSharedPreferences("AppPrefs", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences("AppPrefs", MODE_PRIVATE)
         val soundType = prefs.getString("alarmSoundType", "DEFAULT")
         val customUriStr = prefs.getString("customAlarmUri", null)
 
         if (soundType == "CUSTOM" && !customUriStr.isNullOrBlank()) {
-            return Uri.parse(customUriStr)
+            return customUriStr.toUri()
         }
 
         return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
     }
 
+    private fun requestAlarmAudioFocus(): Boolean {
+        if (hasAudioFocus) return true
+
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(attrs)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener { focusChange ->
+                Log.d("ALARM_DEBUG", "AudioFocus 변경: $focusChange")
+            }
+            .build()
+
+        audioFocusRequest = request
+        val granted = audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        hasAudioFocus = granted
+        return granted
+    }
+
+    private fun releaseAlarmAudioFocus() {
+        if (!hasAudioFocus && audioFocusRequest == null) return
+
+        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        audioFocusRequest = null
+        hasAudioFocus = false
+    }
+
     private fun startLoopingAlarm() {
         if (mediaPlayer != null) return
+
+        requestAlarmAudioFocus()
 
         val targetUri = resolveAlarmUri()
         val fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
-        mediaPlayer = createAndStartPlayer(targetUri) ?: fallbackUri?.let { createAndStartPlayer(it) }
+        val player = createAndStartPlayer(targetUri) ?: fallbackUri?.let { createAndStartPlayer(it) }
+        if (player == null) {
+            releaseAlarmAudioFocus()
+            return
+        }
+        mediaPlayer = player
+        registerNoisyReceiver()
     }
 
     private fun createAndStartPlayer(uri: Uri): MediaPlayer? {
@@ -152,7 +306,7 @@ class MyLocationService : Service() {
             MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
@@ -162,12 +316,13 @@ class MyLocationService : Service() {
                 start()
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("ALARM_DEBUG", "MediaPlayer 재생 실패: $uri", e)
             null
         }
     }
 
     private fun stopLoopingAlarm() {
+        unregisterNoisyReceiver()
         mediaPlayer?.let { player ->
             try {
                 if (player.isPlaying) {
@@ -178,6 +333,7 @@ class MyLocationService : Service() {
             player.release()
         }
         mediaPlayer = null
+        releaseAlarmAudioFocus()
     }
 
     private fun calculateDistance(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Float {
@@ -187,11 +343,6 @@ class MyLocationService : Service() {
     }
 
     private fun isHeadsetConnected(): Boolean {
-        // 시범 테스트용(나중에 이거 지우고 밑의 주석 풀기): 이어폰 미연결 상태에서도 소리 채널 사용
-        return true
-
-        // 에뮬레이터 테스트 시 true 로 두고 테스트 가능
-        /*
         val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         for (device in devices) {
             when (device.type) {
@@ -202,10 +353,10 @@ class MyLocationService : Service() {
                 AudioDeviceInfo.TYPE_BLE_HEADSET,
                 AudioDeviceInfo.TYPE_USB_HEADSET,
                 AudioDeviceInfo.TYPE_AUX_LINE -> return true
+                else -> Unit
             }
         }
-        return audioManager.isWiredHeadsetOn || audioManager.isBluetoothA2dpOn
-        */
+        return false
     }
 
     private fun triggerStepAlert(radiusMeter: Int, message: String, useSound: Boolean) {
@@ -217,9 +368,7 @@ class MyLocationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val channelId = if (radiusMeter == 1000) {
-            CHANNEL_ID
-        } else if (useSound) {
+        val channelId = if (useSound) {
             ALERT_CHANNEL_SOUND
         } else {
             ALERT_CHANNEL_VIBRATE
@@ -229,14 +378,11 @@ class MyLocationService : Service() {
             .setContentTitle("내릴꺼양 알림 (${radiusMeter}m 전)")
             .setContentText(message)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setPriority(
-                if (radiusMeter == 1000) NotificationCompat.PRIORITY_LOW
-                else NotificationCompat.PRIORITY_HIGH
-            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
 
-        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.notify(NOTIFICATION_ID + radiusMeter, builder.build())
     }
 
@@ -258,13 +404,9 @@ class MyLocationService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         stopLoopingAlarm()
+        stopLoopingVibration()
         fusedLocationClient.removeLocationUpdates(locationCallback)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -272,44 +414,42 @@ class MyLocationService : Service() {
     }
 
     private fun createNotificationChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 
-            val serviceChannel = NotificationChannel(
-                CHANNEL_ID,
-                "위치 추적 서비스",
-                NotificationManager.IMPORTANCE_LOW
+        val serviceChannel = NotificationChannel(
+            CHANNEL_ID,
+            "위치 추적 서비스",
+            NotificationManager.IMPORTANCE_LOW
+        )
+        manager.createNotificationChannel(serviceChannel)
+
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val soundChannel = NotificationChannel(
+            ALERT_CHANNEL_SOUND,
+            "하차 도착 알림 (소리 포함)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            enableVibration(true)
+            enableLights(true)
+            setSound(
+                soundUri,
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
             )
-            manager.createNotificationChannel(serviceChannel)
-
-            val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            val soundChannel = NotificationChannel(
-                ALERT_CHANNEL_SOUND,
-                "하차 도착 알림 (소리 포함)",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                enableVibration(true)
-                enableLights(true)
-                setSound(
-                    soundUri,
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-            }
-            manager.createNotificationChannel(soundChannel)
-
-            val vibrateChannel = NotificationChannel(
-                ALERT_CHANNEL_VIBRATE,
-                "하차 도착 알림 (진동만)",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                enableVibration(true)
-                enableLights(true)
-                setSound(null, null)
-            }
-            manager.createNotificationChannel(vibrateChannel)
         }
+        manager.createNotificationChannel(soundChannel)
+
+        val vibrateChannel = NotificationChannel(
+            ALERT_CHANNEL_VIBRATE,
+            "하차 도착 알림 (진동만)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            enableVibration(true)
+            enableLights(true)
+            setSound(null, null)
+        }
+        manager.createNotificationChannel(vibrateChannel)
     }
 }
