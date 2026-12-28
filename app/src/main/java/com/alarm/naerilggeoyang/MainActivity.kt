@@ -172,7 +172,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 hasSensorReading = true
 
                 // 화살표 원본이 오른쪽(90도 방향)을 향하므로 방향 기준 보정
-                val arrowAngle = (azimuthDeg + 90f) % 360f
+                val arrowAngle = (azimuthDeg + 270f) % 360f
                 if (arrowAngle.isFinite()) {
                     userMarker?.angle = arrowAngle
                 }
